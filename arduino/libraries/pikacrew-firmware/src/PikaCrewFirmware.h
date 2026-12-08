@@ -1,3 +1,6 @@
+#pragma once
+
+#include <Arduino.h>
 
 #define FASTLED_ESP32_I2S
 #include <FastLED.h>
@@ -7,77 +10,30 @@
 #include <PubSubClient.h>
 #include <freertos/task.h>
 
-// CONFIGURATION DEFINES
+enum class RenderLayout { Linear, StackedLinear, ChainedLinear, MaleHarness, FemaleHarness };
 
-#define WIFI_SSID "YOUR_WIFI_NAME"
-#define WIFI_PASS "YOUR_WIFI_PASS"
+#ifndef PIKACREW_PROFILE
+#error "Set PIKACREW_PROFILE in the device sketch."
+#endif
+#include PIKACREW_PROFILE
+#include "PikaCrewSecrets.h"
 
-// Leave MQTT_HOST empty for the original automatic Art-Net behavior.
-constexpr char MQTT_HOST[] = "YOUR_HUB_IP"; // Home Assistant / Mosquitto LAN address
-constexpr uint16_t MQTT_PORT = 1883;
-constexpr char MQTT_USER[] = "YOUR_HUB_ACCESS_USER";
-constexpr char MQTT_PASSWORD[] = "HUB_ACCESS_PASSWORD";
 constexpr bool MQTT_ENABLED = MQTT_HOST[0] != '\0';
-// Use the SweetLight computer's LAN IP to restrict Show Control to that sender.
-// 0.0.0.0 accepts any sender on the configured universe while Show Control is selected.
 const IPAddress SHOW_CONTROLLER_IP(0, 0, 0, 0);
 constexpr uint32_t SHOW_FRAME_TIMEOUT_MS = 1000;
-
-// Set a display name and assign a different Art-Net port-address to each device.
-// The hardware ID is derived from the factory MAC and survives a rename or DHCP change.
-constexpr char DEVICE_NAME[] = "male-harness-v1";
-constexpr uint16_t ARTNET_UNIVERSE = 0; // Wire value, 0 through 32767
 constexpr uint16_t ARTNET_PORT = 6454;
 constexpr uint16_t CONTROL_PORT = 6455;
-static_assert(ARTNET_UNIVERSE <= 32767, "Invalid Art-Net port-address");
+static_assert(DEFAULT_ARTNET_UNIVERSE <= 32767, "Invalid Art-Net port-address");
 
-#define IS_MALE // comment out to make female
-
-// only valid for males
-#define NUM_LEDS_TOP 28
-#define NUM_LEDS_BOTTOM 19
-#define NUM_LEDS_STRAP 41
-
-// only valid for females
-#define NUM_LEDS_SHOULDER 25
-#define NUM_LEDS_BRA_IN 11
-#define NUM_LEDS_BRA_OUT 13
-#define NUM_LEDS_TOP_RIB 65
-#define NUM_LEDS_MIDDLE_RIB 58
-#define NUM_LEDS_BOTTOM_RIB 68
-
-// One row per output: slot alias, physical GPIO, male pixel count, female pixel count.
-// Set the active layout's count to 0 for any unwired output.
-// GPIO 1 and 3 are reserved for USB serial. Flash and input-only GPIOs are omitted.
-// GPIO 0, 2, 5, 12 and 15 are boot strapping pins. Keep unused rows at 0.
-#define LED_OUTPUTS(X) \
-  X(0, 14, NUM_LEDS_STRAP , (NUM_LEDS_SHOULDER + NUM_LEDS_BRA_IN  * 2)) \
-  X(1, 27, NUM_LEDS_TOP   , (NUM_LEDS_SHOULDER + NUM_LEDS_BRA_OUT * 2)) \
-  X(2, 26, NUM_LEDS_TOP   , 0) \
-  X(3, 25, NUM_LEDS_TOP   , (NUM_LEDS_SHOULDER + NUM_LEDS_BRA_OUT * 2)) \
-  X(4, 33, 0              , (NUM_LEDS_SHOULDER + NUM_LEDS_BRA_IN  * 2)) \
-  X(5, 32, 0              , 0) \
-  X(6, 15, 0              , NUM_LEDS_BOTTOM_RIB) \
-  X(7,  2, 0              , NUM_LEDS_BOTTOM_RIB) \
-  X(8,  4, 0              , NUM_LEDS_BOTTOM_RIB) \
-  X(9, 16, 0              , NUM_LEDS_MIDDLE_RIB) \
-  X(A, 17, 0              , NUM_LEDS_MIDDLE_RIB) \
-  X(B,  5, 0              , NUM_LEDS_MIDDLE_RIB) \
-  X(C, 18, NUM_LEDS_BOTTOM   , NUM_LEDS_TOP_RIB) \
-  X(D, 19, NUM_LEDS_BOTTOM   , NUM_LEDS_TOP_RIB) \
-  X(E, 21, NUM_LEDS_BOTTOM   , NUM_LEDS_TOP_RIB) \
-  X(F, 13, NUM_LEDS_STRAP , 0) \
-  X(G, 12, NUM_LEDS_STRAP , 0) \
-  X(H,  0, 0              , 0)
-
-#ifdef IS_MALE
-#define ACTIVE_COUNT(male, female) male
-#else
-#define ACTIVE_COUNT(male, female) female
-#endif
-
-// Keep this at least as large as the longest enabled strip.
-constexpr int MAX_NUM_LEDS = 41;
+#define MAX_STRIP_LENGTH(slot, pin, count) value = value < (count) ? (count) : value;
+constexpr int max_strip_length() {
+  int value = 0;
+  LED_OUTPUTS(MAX_STRIP_LENGTH)
+  return value;
+}
+#undef MAX_STRIP_LENGTH
+constexpr int MAX_NUM_LEDS = max_strip_length();
+static_assert(MAX_NUM_LEDS > 0, "Configure at least one LED output");
 
 // The UDP callbacks run separately from the render loop.
 uint8_t received_colors[MAX_NUM_LEDS * 3];
@@ -93,6 +49,16 @@ constexpr char STATUS_REPORT_COMMAND[] = "LED1 STATUS_REPORT";
 constexpr char STATUS_RESUME_COMMAND[] = "LED1 RESUME";
 constexpr uint32_t STATUS_REPORT_MS = 5 * 60 * 1000UL;
 portMUX_TYPE frame_lock = portMUX_INITIALIZER_UNLOCKED;
+
+struct PlanSettings {
+  bool valid;
+  uint8_t red;
+  uint8_t green;
+  uint8_t blue;
+  uint8_t speed;
+};
+
+PlanSettings received_plan{false, 0, 0, 0, 2};
 
 AsyncUDP artnet_udp;
 AsyncUDP control_udp;
@@ -114,6 +80,7 @@ char mqtt_command_topic[64];
 char mqtt_state_topic[64];
 char mqtt_availability_topic[64];
 char mqtt_discovery_topic[80];
+char mqtt_plan_topic[48];
 
 String mqtt_json_name() {
   String escaped;
@@ -140,6 +107,43 @@ const char* current_mode_name() {
 }
 
 void handle_mqtt_mode(char* topic, uint8_t* payload, unsigned int length) {
+  if (strcmp(topic, mqtt_plan_topic) == 0) {
+    // Expected payload: six hex color digits, comma, then speed 0–4.
+    if (length != 8 || payload[6] != ',' ||
+        payload[7] < '0' || payload[7] > '4') {
+      return;
+    }
+
+    uint32_t rgb = 0;
+    for (unsigned int i = 0; i < 6; ++i) {
+      const uint8_t ch = payload[i];
+      uint8_t digit;
+      if (ch >= '0' && ch <= '9') {
+        digit = ch - '0';
+      } else if (ch >= 'a' && ch <= 'f') {
+        digit = ch - 'a' + 10;
+      } else if (ch >= 'A' && ch <= 'F') {
+        digit = ch - 'A' + 10;
+      } else {
+        return;
+      }
+      rgb = (rgb << 4) | digit;
+    }
+
+    const PlanSettings next_plan{
+        true,
+        static_cast<uint8_t>((rgb >> 16) & 0xff),
+        static_cast<uint8_t>((rgb >> 8) & 0xff),
+        static_cast<uint8_t>(rgb & 0xff),
+        static_cast<uint8_t>(payload[7] - '0'),
+    };
+
+    portENTER_CRITICAL(&frame_lock);
+    received_plan = next_plan;
+    portEXIT_CRITICAL(&frame_lock);
+    return;
+  }
+  
   if (strcmp(topic, mqtt_command_topic) != 0) return;
   const bool preset = length == sizeof(PRESET_MODE) - 1 &&
                       memcmp(payload, PRESET_MODE, length) == 0;
@@ -159,7 +163,10 @@ void handle_mqtt_mode(char* topic, uint8_t* payload, unsigned int length) {
 }
 
 void mqtt_task(void*) {
-  snprintf(mqtt_command_topic, sizeof(mqtt_command_topic), "pikacrew/%s/mode/set", device_id);
+  snprintf(mqtt_command_topic, sizeof(mqtt_command_topic),
+           "pikacrew/%s/mode/set", device_id);
+  snprintf(mqtt_plan_topic, sizeof(mqtt_plan_topic),
+           "pikacrew/%s/plan/set", device_id);
   snprintf(mqtt_state_topic, sizeof(mqtt_state_topic), "pikacrew/%s/mode/state", device_id);
   snprintf(mqtt_availability_topic, sizeof(mqtt_availability_topic),
            "pikacrew/%s/availability", device_id);
@@ -191,6 +198,7 @@ void mqtt_task(void*) {
   mqtt.setCallback(handle_mqtt_mode);
   mqtt.setSocketTimeout(3);
 
+
   // Broker connections can block briefly. Keep them off the LED render loop.
   const char* published_mode = nullptr;
   for (;;) {
@@ -204,9 +212,10 @@ void mqtt_task(void*) {
                        mqtt_availability_topic, 0, true, "offline")) {
         const char* mode = current_mode_name();
         if (mqtt.subscribe(mqtt_command_topic) &&
-            mqtt.publish(mqtt_discovery_topic, discovery.c_str(), true) &&
-            mqtt.publish(mqtt_state_topic, mode, true) &&
-            mqtt.publish(mqtt_availability_topic, "online", true)) {
+          mqtt.subscribe(mqtt_plan_topic, 1) &&
+          mqtt.publish(mqtt_discovery_topic, discovery.c_str(), true) &&
+          mqtt.publish(mqtt_state_topic, mode, true) &&
+          mqtt.publish(mqtt_availability_topic, "online", true)) {
           published_mode = mode;
           Serial.println("PikaCrew MQTT connected");
         } else {
@@ -256,7 +265,7 @@ void handle_control(AsyncUDPPacket& packet) {
     char reply[160];
     // Format: LED1 DEVICE <id> <universe> <name, which may contain spaces>
     snprintf(reply, sizeof(reply), "LED1 DEVICE %s %u %s",
-             device_id, static_cast<unsigned>(ARTNET_UNIVERSE), DEVICE_NAME);
+             device_id, static_cast<unsigned>(DEFAULT_ARTNET_UNIVERSE), DEVICE_NAME);
     packet.print(reply);
     return;
   }
@@ -313,30 +322,34 @@ void update_listeners(uint32_t now) {
 }
 
 // Derive static buffers, slot count and registration from the same table.
-#define ALLOCATE_STRIP(slot, pin, male, female) \
-  static_assert(ACTIVE_COUNT(male, female) >= 0 && \
-                ACTIVE_COUNT(male, female) <= MAX_NUM_LEDS, \
+#define ALLOCATE_STRIP(slot, pin, count) \
+  static_assert(count >= 0 && \
+                count <= MAX_NUM_LEDS, \
                 "Check LED count and MAX_NUM_LEDS for slot " #slot); \
-  CRGB strip_##slot[ACTIVE_COUNT(male, female) > 0 ? ACTIVE_COUNT(male, female) : 1];
+  CRGB strip_##slot[count > 0 ? count : 1];
 LED_OUTPUTS(ALLOCATE_STRIP)
 #undef ALLOCATE_STRIP
 
-#define STRIP_BUFFER(slot, pin, male, female) strip_##slot,
+#define STRIP_BUFFER(slot, pin, count) strip_##slot,
 CRGB* const leds[] = { LED_OUTPUTS(STRIP_BUFFER) };
 #undef STRIP_BUFFER
 
-#define STRIP_LENGTH(slot, pin, male, female) ACTIVE_COUNT(male, female),
+#define STRIP_LENGTH(slot, pin, count) count,
 constexpr int strip_length[] = { LED_OUTPUTS(STRIP_LENGTH) };
 #undef STRIP_LENGTH
 constexpr int NUM_STRIPS = sizeof(leds) / sizeof(leds[0]);
 
 template<int Pin, int Count>
-typename std::enable_if<(Count > 0)>::type register_strip(CRGB* pixels) {
-  FastLED.addLeds<NEOPIXEL, Pin>(pixels, Count);
-}
+struct StripRegistration {
+  static void begin(CRGB* pixels) {
+    FastLED.addLeds<NEOPIXEL, Pin>(pixels, Count);
+  }
+};
 
-template<int Pin, int Count>
-typename std::enable_if<(Count == 0)>::type register_strip(CRGB*) {}
+template<int Pin>
+struct StripRegistration<Pin, 0> {
+  static void begin(CRGB*) {}
+};
 
 void set_indicator_pixels(CRGB color) {
   for (int s = 0; s < NUM_STRIPS; s++)
@@ -350,8 +363,8 @@ void setup() {
 
   Serial.begin(115200);
 
-#define REGISTER_STRIP(slot, pin, male, female) \
-  register_strip<pin, ACTIVE_COUNT(male, female)>(strip_##slot);
+#define REGISTER_STRIP(slot, pin, count) \
+  StripRegistration<pin, count>::begin(strip_##slot);
   LED_OUTPUTS(REGISTER_STRIP)
 #undef REGISTER_STRIP
 
@@ -384,107 +397,170 @@ constexpr size_t ARTDMX_HEADER_SIZE = 18;
 const int wave_up = 5 * WAVE_SCALE;
 const int wave_down = 25 * WAVE_SCALE;
 const int wave_speed = 100; // in 1 / WAVE_SCALE of an led per cycle
+constexpr int stacked_row_delay_frames = 12;
 int wave_position = 0x0FFFFFFF; // start high to force reset
 int hue = 0;
 
+void stacked_linear_pattern() {
+  for (int row = 0; row < NUM_STRIPS; ++row) {
+    const int row_wave_position =
+        wave_position - row * stacked_row_delay_frames * wave_speed;
+    for (int pixel = 0; pixel < strip_length[row]; ++pixel) {
+      const int offset = pixel * WAVE_SCALE - row_wave_position;
+      int brightness = 0;
+      if (offset >= -wave_down && offset <= wave_up) {
+        brightness = offset > 0
+            ? (wave_up - offset) * 255 / wave_up
+            : (wave_down + offset) * 255 / wave_down;
+      }
+      leds[row][pixel] = CHSV(hue, 255, brightness);
+    }
+  }
+}
+
+void chained_linear_pattern() {
+  int start_pixel = 0;
+
+  for (int strip = 0; strip < NUM_STRIPS; ++strip) {
+    for (int pixel = 0; pixel < strip_length[strip]; ++pixel) {
+      const int offset =
+          (start_pixel + pixel) * WAVE_SCALE - wave_position;
+
+      int brightness = 0;
+      if (offset >= -wave_down && offset <= wave_up) {
+        brightness = offset > 0
+            ? (wave_up - offset) * 255 / wave_up
+            : (wave_down + offset) * 255 / wave_down;
+      }
+
+      leds[strip][pixel] = CHSV(hue, 255, brightness);
+    }
+
+    start_pixel += strip_length[strip];
+  }
+}
+
 void automatic_pattern() {
+  const bool chained = RENDER_LAYOUT == RenderLayout::ChainedLinear;
+  const bool stacked = RENDER_LAYOUT == RenderLayout::StackedLinear;
+
+  int wave_length = MAX_NUM_LEDS;
+  if (chained) {
+    wave_length = 0;
+    for (int strip = 0; strip < NUM_STRIPS; ++strip) {
+      wave_length += strip_length[strip];
+    }
+  }
+
   wave_position += wave_speed;
-  if (wave_position > MAX_NUM_LEDS * WAVE_SCALE + wave_down) {
+  const int last_row_offset = stacked
+      ? (NUM_STRIPS - 1) * stacked_row_delay_frames * wave_speed
+      : 0;
+
+  if (wave_position > wave_length * WAVE_SCALE + wave_down + last_row_offset) {
     wave_position = -wave_up;
     hue = esp_random() % 256;
   }
 
-#ifdef IS_MALE
+  const auto wave_color = [](int position) -> CRGB {
+    const int offset = position * WAVE_SCALE - wave_position;
+    int brightness = 0;
 
-  for (int i = 0; i < MAX_NUM_LEDS; i++) {
-    
-    int scaled_i = i * WAVE_SCALE;
-    int b = 
-      (scaled_i > wave_position + wave_up  ) ? 0 :
-      (scaled_i < wave_position - wave_down) ? 0 : 
-      (scaled_i > wave_position)             ? ((wave_up   - (scaled_i - wave_position)) *  255) / wave_up   : 
-                                               ((wave_down + (scaled_i - wave_position)) *  255) / wave_down ;
-      
-    CRGB c = CHSV(hue, 255, b);
+    if (offset >= -wave_down && offset <= wave_up) {
+      brightness = offset > 0
+          ? (wave_up - offset) * 255 / wave_up
+          : (wave_down + offset) * 255 / wave_down;
+    }
 
-    for(int s = 0; s < NUM_STRIPS; s++) 
-      if (i < strip_length[s]) 
-        leds[s][strip_length[s] - 1 - i] = c;
+    return CHSV(hue, 255, brightness);
+  };
+
+  if (chained) {
+    int start_pixel = 0;
+    for (int strip = 0; strip < NUM_STRIPS; ++strip) {
+      for (int pixel = 0; pixel < strip_length[strip]; ++pixel) {
+        leds[strip][pixel] = wave_color(start_pixel + pixel);
+      }
+      start_pixel += strip_length[strip];
+    }
+    return;
   }
 
-#else // FEMALE
+  if (stacked) {
+    stacked_linear_pattern();
+    return;
+  }
 
-  for (int i = 0; i < MAX_NUM_LEDS; i++) {
-    
-    int scaled_i = i * WAVE_SCALE;
-    int b = 
-      (scaled_i > wave_position + wave_up  ) ? 0 :
-      (scaled_i < wave_position - wave_down) ? 0 : 
-      (scaled_i > wave_position)             ? ((wave_up   - (scaled_i - wave_position)) *  255) / wave_up   : 
-                                               ((wave_down + (scaled_i - wave_position)) *  255) / wave_down ;
-      
-    CRGB c = CHSV(hue, 255, b);
+  for (int i = 0; i < MAX_NUM_LEDS; ++i) {
+    const CRGB color = wave_color(i);
 
-    for(int s = 0; s < NUM_STRIPS; s++) if (i < strip_length[s]) {
-      if (s < 6) { // bra
-        if (i < strip_length[s]) {
-          leds[s][i] = c;
+    for (int strip = 0; strip < NUM_STRIPS; ++strip) {
+      const int count = strip_length[strip];
+      if (i >= count) {
+        continue;
+      }
+
+      if (RENDER_LAYOUT == RenderLayout::MaleHarness) {
+        leds[strip][count - 1 - i] = color;
+      } else if (RENDER_LAYOUT == RenderLayout::FemaleHarness && strip >= 6) {
+        const int center = count / 2;
+        const int distance = i + 1 - center;
+        const int a = center - distance;
+        const int b = center + distance;
+
+        if (a >= 0 && a < count) {
+          leds[strip][a] = color;
         }
-      } else {  // ribs
-        int ii = i + 1 - strip_length[s] / 2;
-        int a = strip_length[s] / 2 - ii;
-        int b = strip_length[s] / 2 + ii;
-        if (a >= 0 && a < strip_length[s]) leds[s][a] = c;
-        if (b >= 0 && b < strip_length[s]) leds[s][b] = c;
+        if (b >= 0 && b < count) {
+          leds[strip][b] = color;
+        }
+      } else {
+        leds[strip][i] = color;
       }
     }
   }
-#endif
 }
 
 void dmx_symmetric_pattern() {
 
-#ifdef IS_MALE
+  if (RENDER_LAYOUT != RenderLayout::FemaleHarness) {
+    for (int i = 0; i < MAX_NUM_LEDS; i++) {
+      CRGB c = CRGB(
+        dmx_color_buffer[3 * i + 0],
+        dmx_color_buffer[3 * i + 1],
+        dmx_color_buffer[3 * i + 2]
+      );
 
-  for (int i = 0; i < MAX_NUM_LEDS; i++) {
-    CRGB c = CRGB(
-      dmx_color_buffer[3 * i + 0],
-      dmx_color_buffer[3 * i + 1],
-      dmx_color_buffer[3 * i + 2]
-    );
+      for(int s = 0; s < NUM_STRIPS; s++)
+        if (i < strip_length[s])
+          leds[s][RENDER_LAYOUT == RenderLayout::MaleHarness ? strip_length[s] - 1 - i : i] = c;
+    }
+  } else {
+    for (int i = 0; i < MAX_NUM_LEDS; i++) {
+      CRGB c = CRGB(
+        dmx_color_buffer[3 * i + 0],
+        dmx_color_buffer[3 * i + 1],
+        dmx_color_buffer[3 * i + 2]
+      );
 
-    for(int s = 0; s < NUM_STRIPS; s++) 
-      if (i < strip_length[s]) 
-        leds[s][strip_length[s] - 1 - i] = c;
+      for(int s = 0; s < NUM_STRIPS; s++)
+        if (i < strip_length[s])
+          switch (s) {
+            case 0: case 1: case 3: case 4: // bra
+              if (i < strip_length[s]) {
+                leds[s][i] = c;
+              }
+              break;
+            default: // ribs
+              if (i <= strip_length[s] / 2) {
+                leds[s][i] = c;
+                leds[s][strip_length[s] - 1 - i] = c;
+              }
+              break;
+          }
+
+    }
   }
-
-#else // FEMALE
-
-  for (int i = 0; i < MAX_NUM_LEDS; i++) {
-    CRGB c = CRGB(
-      dmx_color_buffer[3 * i + 0],
-      dmx_color_buffer[3 * i + 1],
-      dmx_color_buffer[3 * i + 2]
-    );
-
-    for(int s = 0; s < NUM_STRIPS; s++) 
-      if (i < strip_length[s])
-        switch (s) {
-          case 0: case 1: case 3: case 4: // bra
-            if (i < strip_length[s]) {
-              leds[s][i] = c;
-            } 
-            break;
-          default: // ribs
-            if (i <= strip_length[s] / 2) {
-              leds[s][i] = c;
-              leds[s][strip_length[s] - 1 - i] = c;
-            }
-            break;
-        }
-
-  }
-#endif
 
 }
 
@@ -564,9 +640,9 @@ void show_status_report(bool live, bool standby) {
   };
 
   // The display has two digits. Larger Art-Net universes remain usable and appear in Serial.
-  if (ARTNET_UNIVERSE < 100) {
-    const auto& tens = digits[ARTNET_UNIVERSE / 10];
-    const auto& ones = digits[ARTNET_UNIVERSE % 10];
+  if (DEFAULT_ARTNET_UNIVERSE < 100) {
+    const auto& tens = digits[DEFAULT_ARTNET_UNIVERSE / 10];
+    const auto& ones = digits[DEFAULT_ARTNET_UNIVERSE % 10];
     status_pixels[6] = tens[0];
     status_pixels[7] = tens[1];
     status_pixels[8] = ones[0];
@@ -577,7 +653,7 @@ void show_status_report(bool live, bool standby) {
                 DEVICE_NAME, device_id, connected ? "connected" : "disconnected",
                 connected && artnet_listening ? "on" : "off",
                 standby ? "standby" : (live ? "network packets" : "default animation"),
-                static_cast<unsigned>(ARTNET_UNIVERSE));
+                static_cast<unsigned>(DEFAULT_ARTNET_UNIVERSE));
   for (int s = 0; s < NUM_STRIPS; ++s) {
     for (int i = 0; i < strip_length[s]; ++i) {
       leds[s][i] = i < 10 ? status_pixels[i] : black;
@@ -610,10 +686,13 @@ void loop() {
   portENTER_CRITICAL(&frame_lock);
   const uint32_t total_frames = received_frames;
   const bool standby = standby_requested;
-  const bool show_feed_live = show_control_requested && have_show_frame &&
-                             millis() - last_show_frame_ms < SHOW_FRAME_TIMEOUT_MS;
+  const bool show_control = show_control_requested;
+  const bool show_feed_live = show_control && have_show_frame &&
+                              millis() - last_show_frame_ms < SHOW_FRAME_TIMEOUT_MS;
+  const PlanSettings plan = received_plan;
   const StatusAction status_action = pending_status_action;
   pending_status_action = StatusAction::None;
+
   if (!standby) {
     memcpy(dmx_color_buffer, received_colors, sizeof(dmx_color_buffer));
   }
@@ -634,26 +713,40 @@ void loop() {
   const bool live = MQTT_ENABLED ? (artnet_listening && show_feed_live) : legacy_live;
   static bool report_visible = false;
   static uint32_t report_started = 0;
-  if (status_action == StatusAction::Show) {
-    show_status_report(live, standby);
-    if (!report_visible || now - report_started >= STATUS_REPORT_MS) report_started = now;
-    report_visible = true;
-  }
-  if (report_visible && status_action != StatusAction::Resume &&
-      now - report_started < STATUS_REPORT_MS) {
-    delay(10);
-    return;
-  }
-  const bool report_ended = report_visible;
-  report_visible = false;
 
   if (standby) {
-    if (report_ended || !in_standby) FastLED.clear(true);
+    if (report_visible || !in_standby) {
+      FastLED.clear(true);
+    }
+    report_visible = false;
   } else {
-    if (live) dmx_symmetric_pattern();
-    else automatic_pattern();
+    if (status_action == StatusAction::Show) {
+      show_status_report(live, standby);
+      if (!report_visible || now - report_started >= STATUS_REPORT_MS) {
+        report_started = now;
+      }
+      report_visible = true;
+    }
 
-    for (int s = 0; s < NUM_STRIPS; s++) {
+    if (report_visible && status_action != StatusAction::Resume &&
+        now - report_started < STATUS_REPORT_MS) {
+      delay(10);
+      return;
+    }
+    report_visible = false;
+
+    if (live) {
+      dmx_symmetric_pattern();
+    } else if (MQTT_ENABLED && !show_control && plan.valid) {
+      const CRGB color(plan.red, plan.green, plan.blue);
+      for (int s = 0; s < NUM_STRIPS; ++s) {
+        fill_solid(leds[s], strip_length[s], color);
+      }
+    } else {
+      automatic_pattern();
+    }
+
+    for (int s = 0; s < NUM_STRIPS; ++s) {
       if (wifi_indicator_ticks && WiFi.status() == WL_CONNECTED && strip_length[s] > 0) {
         leds[s][0] = CRGB(0, 0, 32);
       }
@@ -661,6 +754,7 @@ void loop() {
         leds[s][1] = CRGB(0, 32, 0);
       }
     }
+
     FastLED.show();
   }
   in_standby = standby;
@@ -677,7 +771,7 @@ void handle_packet(uint8_t* packet, size_t len, IPAddress source) {
   if (version < 14) return;
 
   const uint16_t universe = (uint16_t(packet[15]) << 8) | packet[14];
-  if (universe != ARTNET_UNIVERSE) return;
+  if (universe != DEFAULT_ARTNET_UNIVERSE) return;
   const size_t length = (size_t(packet[16]) << 8) | packet[17];
   if (length < 2 || length > 512 || length % 2 ||
       length > len - ARTDMX_HEADER_SIZE) return;

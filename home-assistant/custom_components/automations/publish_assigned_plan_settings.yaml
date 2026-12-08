@@ -1,0 +1,69 @@
+alias: PikaCrew - Publish assigned plan settings
+description: Send each PikaCrew device the color and speed of its assigned plan.
+mode: queued
+
+triggers:
+  - trigger: state
+    entity_id: pikacrew_plans.board
+    id: board_changed
+
+  - trigger: homeassistant
+    event: start
+    id: startup
+
+actions:
+  - variables:
+      board: >-
+        {% if trigger is defined and trigger.id == 'board_changed'
+              and trigger.to_state is not none %}
+          {{ trigger.to_state.attributes }}
+        {% else %}
+          {{
+            {
+              'devices': state_attr('pikacrew_plans.board', 'devices') or [],
+              'plans': state_attr('pikacrew_plans.board', 'plans') or {}
+            }
+          }}
+        {% endif %}
+
+      previous_board: >-
+        {{ trigger.from_state.attributes
+           if trigger is defined and trigger.id == 'board_changed'
+              and trigger.from_state is not none
+           else {} }}
+
+      speeds:
+        - Super Slow
+        - Slow
+        - Medium
+        - Fast
+        - Super Fast
+
+  - repeat:
+      for_each: "{{ board.get('devices', []) }}"
+      sequence:
+        - variables:
+            device: "{{ repeat.item }}"
+            previous_device: >-
+              {{ previous_board.get('devices', [])
+                 | selectattr('id', 'eq', repeat.item.id)
+                 | first | default({}) }}
+
+        - if:
+            - condition: template
+              value_template: >-
+                {% set key = device.plan | string %}
+                {{ key in board.get('plans', {})
+                   and (previous_device.get('plan') != device.plan
+                        or previous_board.get('plans', {}).get(key)
+                           != board.plans[key]) }}
+          then:
+            - action: mqtt.publish
+              data:
+                topic: "pikacrew/{{ device.id[9:] }}/plan/set"
+                payload: >-
+                  {% set plan = board.plans[device.plan | string] -%}
+                  b'{{ plan.color[1:] }},{{ speeds.index(plan.speed) }}'
+                evaluate_payload: true
+                qos: 1
+                retain: true
